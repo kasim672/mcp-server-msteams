@@ -13,7 +13,7 @@ vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
 vi.mock('./search-tools.js', () => ({
   searchTools: [{
     definition: { name: 'teams_search_messages' },
-    schema: z.object({ query: z.string() }),
+    schema: z.object({ query: z.string(), limit: z.number().default(25) }),
     handler: vi.fn().mockResolvedValue({ success: true }),
   }],
 }));
@@ -125,6 +125,20 @@ describe('invokeTool', () => {
     
     expect(result).toBeDefined();
     expect(result.success).toBe(true);
+  });
+
+  it('passes parsed defaults and strips unknown input before invoking the handler', async () => {
+    const handler = getTool('teams_search_messages')!.handler;
+    await invokeTool('teams_search_messages', { query: 'defaults', extra: true });
+    expect(handler).toHaveBeenLastCalledWith({ query: 'defaults', limit: 25 });
+  });
+
+  it('does not invoke a handler after schema validation fails', async () => {
+    const handler = getTool('teams_search_messages')!.handler;
+    const callsBefore = vi.mocked(handler).mock.calls.length;
+    const result = await invokeTool('teams_search_messages', { query: 123 });
+    expect(result.success).toBe(false);
+    expect(handler).toHaveBeenCalledTimes(callsBefore);
   });
 
   it('returns validation error for invalid input', async () => {
