@@ -64,6 +64,13 @@
 
 ## Quick Start
 
+### What's new in 2.0.0
+
+- Assignment deadline filters: `upcoming`, `overdue`, `today`, and `week`, available in both the CLI and MCP.
+- Positional assignment filters (for example, `msteams assignments overdue`) alongside the existing `--status` flag.
+- Automatic pagination and deduplication for deadline views; empty intermediate pages no longer hide later matches.
+- Existing authentication, submission tools and active/completed/all pagination remain compatible.
+
 **npm-only installation** (no Git clone, Azure CLI, or app registration):
 
 ```powershell
@@ -80,7 +87,7 @@ npm uninstall --global mcp-server-msteams
 
 Source checkouts also provide `scripts/install.ps1`, `scripts/uninstall.ps1`, `scripts/install.cmd`, `scripts/uninstall.cmd`, `scripts/install.sh`, and `scripts/uninstall.sh`. See [Uninstall and erase local sessions](#uninstall-and-erase-local-sessions).
 
-**Publishing note:** The updated version 1.1.0 must be published to npm separately before npm commands install these new changes.
+**Release availability:** GitHub source and npm releases are separate. Check `npm view mcp-server-msteams version` before installing. Once 2.0.0 is available on npm, install or upgrade with `npm install -g mcp-server-msteams@2.0.0`, or run `npx -y -p mcp-server-msteams@2.0.0 msteams --version`. Until then, build the GitHub source using the instructions below.
 
 
 ### 1. Configure in AI MCP Clients
@@ -150,7 +157,8 @@ msteams status
 msteams login
 
 # List active coursework
-msteams assignments --status active
+msteams assignments upcoming
+msteams assignments overdue
 ```
 
 #### Method B: Running via NPX (Without Global Installation)
@@ -279,14 +287,14 @@ Here is how an AI assistant or student automates coursework using `msteams`:
 ```bash
 msteams assignments                 # active, paginated (original behavior)
 msteams assignments upcoming        # unsubmitted work due now or later
-msteams assignments overdue         # unsubmitted work past its deadline
+msteams assignments overdue         # active unsubmitted work past its deadline
 msteams assignments today           # unsubmitted work due later today
 msteams assignments week            # unsubmitted work due within 7 days
 msteams assignments completed       # submitted/completed, paginated
 msteams assignments all             # all statuses, paginated
 msteams assignments --status overdue --json
 ```
-Deadline views scan every active assignment page, including empty pages with a continuation, and return all matches sorted by due date. `today` uses the MCP machine's local timezone; `week` covers the next 168 hours. Missing/invalid deadlines are excluded and counted as `withoutDeadline`. `--top` controls the underlying page size for deadline views; do not pass `--nextLink` with a deadline filter. Existing active/completed/all behavior and manual pagination are unchanged. The same filters are available to AI clients via `teams_list_assignments` and its `statusFilter` parameter. Overdue work may still be closed or unavailable for submission.
+Deadline views scan every active assignment page, including empty pages with a continuation, and return all matches sorted by due date. `today` uses the MCP machine's local timezone; `week` covers the next 168 hours. Missing/invalid deadlines are excluded and counted as `withoutDeadline`. `--top` controls the underlying page size for deadline views; do not pass `--nextLink` with a deadline filter. Existing active/completed/all behavior and manual pagination are unchanged. The same filters are available to AI clients via `teams_list_assignments` and its `statusFilter` parameter. These deadline views are based on the service's active-work filter, not a complete historical submission audit. Some closed but unsubmitted assignments may appear only in `all`. Use `msteams assignments all --json` and pass its full `nextLink` via `--nextLink` until no continuation remains when checking historical work. Inspect `submission.status`, `closeDateTime` and `allowLateSubmissions` before deciding whether submission is possible.
 
 ### Step 2: Read Detailed Instructions &amp; Download Resources
 ```bash
