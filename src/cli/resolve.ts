@@ -46,9 +46,10 @@ export function requiredProps(tool: Tool): string[] {
   return (tool.inputSchema.required ?? []) as string[];
 }
 
-/** The parameter a bare value after the command maps to: the first required string. */
+/** The first required string, or the optional assignment status selector. */
 export function positionalProp(tool: Tool): string | null {
   const props = schemaProps(tool);
+  if (tool.name === 'teams_list_assignments' && props.statusFilter) return 'statusFilter';
   return requiredProps(tool).find(name => (props[name]?.type ?? 'string') === 'string') ?? null;
 }
 
@@ -213,10 +214,19 @@ export function parseToolArgs(tool: Tool, argv: string[], label = tool.name): Pa
     if (!positional) {
       throw new UsageError(`'${label}' takes no value. Run 'msteams help ${label}' for its flags.`);
     }
+    if (tool.name === 'teams_list_assignments' && args[positional] !== undefined) {
+      throw new UsageError('Specify the assignment filter once, as a positional value or --status.');
+    }
     if (args[positional] === undefined) {
       args[positional] = coerce(props[positional], value, positional);
-      missing.splice(missing.indexOf(positional), 1);
+      const index = missing.indexOf(positional);
+      if (index >= 0) missing.splice(index, 1);
     }
+  }
+
+  if (tool.name === 'teams_list_assignments' && args.statusFilter !== undefined &&
+      !props.statusFilter?.enum?.includes(String(args.statusFilter))) {
+    throw new UsageError(`Unknown assignment filter '${String(args.statusFilter)}'. Choose ${props.statusFilter?.enum?.join(', ')}.`);
   }
 
   if (missing.length > 0) {

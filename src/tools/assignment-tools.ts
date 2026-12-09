@@ -24,14 +24,16 @@ import {
 } from '../browser/assignments.js';
 
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../constants.js';
+import { ASSIGNMENT_FILTERS, isDeadlineFilter, listAssignmentsByDeadline } from '../api/assignment-deadlines.js';
+import { ErrorCode, createError } from '../types/errors.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Schemas
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const ListAssignmentsInputSchema = z.object({
-  statusFilter: z.enum(['active', 'completed', 'all']).optional().default('active'),
-  status: z.enum(['active', 'completed', 'all']).optional(),
+  statusFilter: z.enum(ASSIGNMENT_FILTERS).optional().default('active'),
+  status: z.enum(ASSIGNMENT_FILTERS).optional(),
   nextLink: z.string().url().optional(),
   top: z.number().int().min(1).max(MAX_PAGE_SIZE).optional().default(DEFAULT_PAGE_SIZE),
 });
@@ -71,19 +73,19 @@ export const RemoveAssignmentAttachmentInputSchema = z.object({
 const listAssignmentsToolDefinition: Tool = {
   name: 'teams_list_assignments',
   description:
-    "List the signed-in user's Microsoft Teams assignments across all their classes (the Teams \"Assignments\" tab, for EDU tenants). Active work is ordered earliest due first. Results are paged: pass nextLink back until it is absent. The service applies the page size before the status filter, so any page (not only the last) may be short or empty while more follow; keep following nextLink, or use a larger top (e.g. 100) to need fewer calls. nextLink preserves the original query, status slice and page size, and the returned statusFilter always reflects the slice actually queried. If the service cannot page further, the call returns an API_ERROR rather than repeating results. Returns each assignment's title, class ID, due date, status, max points, instructions, a Teams deep link (webUrl), and the user's own submission summary including submission state and any grade/feedback. Use statusFilter to choose which slice: 'active' (assigned and not yet completed — the default), 'completed' (turned in or returned), or 'all'. To act on or read the full detail of one result, pass its classId + id to teams_get_assignment or its submission's id to teams_submission_action. Only available on education tenants that use Assignments; on other accounts it returns an ACCESS_DENIED or AUTH_INTERACTION_REQUIRED error. That does not affect any other Teams tool, and teams_login is not needed.",
+    "List the signed-in user's Microsoft Teams assignments across all their classes (the Teams \"Assignments\" tab, for EDU tenants). Active work is ordered earliest due first. Results are paged: pass nextLink back until it is absent. The service applies the page size before the status filter, so any page (not only the last) may be short or empty while more follow; keep following nextLink, or use a larger top (e.g. 100) to need fewer calls. nextLink preserves the original query, status slice and page size, and the returned statusFilter always reflects the slice actually queried. If the service cannot page further, the call returns an API_ERROR rather than repeating results. Returns each assignment's title, class ID, due date, status, max points, instructions, a Teams deep link (webUrl), and the user's own submission summary including submission state and any grade/feedback. Use statusFilter to choose 'active' (default), 'completed', 'all', or a deadline filter: 'upcoming', 'overdue', 'today' (remaining today in the server's local timezone), 'week' (next 7 days). Deadline filters scan all active pages, exclude missing or invalid deadlines, and return all matches in chronological order. They do not accept nextLink; top is the source page size for these filters. To act on or read the full detail of one result, pass its classId + id to teams_get_assignment or its submission's id to teams_submission_action. Only available on education tenants that use Assignments; on other accounts it returns an ACCESS_DENIED or AUTH_INTERACTION_REQUIRED error. That does not affect any other Teams tool, and teams_login is not needed.",
   inputSchema: {
     type: 'object',
     properties: {
       statusFilter: {
         type: 'string',
-        enum: ['active', 'completed', 'all'],
-        description: "Which assignments to return: 'active' (default), 'completed', or 'all'.",
+        enum: [...ASSIGNMENT_FILTERS],
+        description: "Active (default), completed, all, upcoming, overdue, today, or week.",
       },
-      nextLink: { type: 'string', description: 'Continuation URL returned by the previous call. This URL determines the query, status slice and page size; statusFilter is ignored when it is given.' },
+      nextLink: { type: 'string', description: 'Continuation URL for active/completed/all only. It determines the query, status slice and page size; not accepted with deadline filters.' },
       top: {
         type: 'integer',
-        description: 'Maximum number of assignments to return (default 25, max 100).',
+        description: 'Source page size (default 25, max 100); deadline filters return all matching assignments.',
       },
     },
     required: [],
@@ -210,8 +212,16 @@ const removeAssignmentAttachmentToolDefinition: Tool = {
 async function handleListAssignments(
   input: z.infer<typeof ListAssignmentsInputSchema>
 ): Promise<ToolResult> {
+  const filter = input.status ?? input.statusFilter;
+  if (isDeadlineFilter(filter)) {
+    if (input.nextLink) {
+      return { success: false, error: createError(ErrorCode.INVALID_INPUT, 'Deadline filters scan all active pages; omit nextLink.', { retryable: false }) };
+    }
+    const result = await listAssignmentsByDeadline(filter, input.top, listMyAssignments);
+    return handleApiResult(result, value => ({ ...value }));
+  }
   const result = await listMyAssignments({
-    statusFilter: input.status ?? input.statusFilter,
+    statusFilter: filter,
     top: input.top,
     nextLink: input.nextLink,
   });

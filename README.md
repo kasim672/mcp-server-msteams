@@ -80,7 +80,7 @@ npm uninstall --global mcp-server-msteams
 
 Source checkouts also provide `scripts/install.ps1`, `scripts/uninstall.ps1`, `scripts/install.cmd`, `scripts/uninstall.cmd`, `scripts/install.sh`, and `scripts/uninstall.sh`. See [Uninstall and erase local sessions](#uninstall-and-erase-local-sessions).
 
-**Publishing note:** The updated version 1.0.6 must be published to npm separately before npm commands install these new changes.
+**Publishing note:** The updated version 1.1.0 must be published to npm separately before npm commands install these new changes.
 
 
 ### 1. Configure in AI MCP Clients
@@ -205,7 +205,7 @@ The server exposes **30+ tools** to AI agents via MCP, each available as a direc
 
 | MCP Tool Name | CLI Command | Parameters | Description |
 | :--- | :--- | :--- | :--- |
-| `teams_list_assignments` | `msteams assignments` | `--status <active\|completed\|all>` | List coursework across classes with due dates, grades, and submission state. |
+| `teams_list_assignments` | `msteams assignments` | `--status <active\|completed\|all\|upcoming\|overdue\|today\|week>` | List coursework across classes with due dates, grades, and submission state. |
 | `teams_get_assignment` | `msteams assignment` | `--classId <id> --assignmentId <id>` | Get detailed assignment instructions, attached files, rubrics, and submission info. |
 | `teams_attach_file` | `msteams attach_file` | `--classId <id> --assignmentId <id> --filePath <path> [--turnIn]` | **Upload and attach a local file** directly to an assignment submission via Playwright automation, with optional instant turn-in. |
 | `teams_remove_attachment` | `msteams remove_attachment` | `--classId <id> --assignmentId <id> [--fileName <name>]` | Remove an uploaded attachment from a working submission. |
@@ -277,9 +277,16 @@ Here is how an AI assistant or student automates coursework using `msteams`:
 
 ### Step 1: Check Coursework Deadlines
 ```bash
-msteams assignments --status active
+msteams assignments                 # active, paginated (original behavior)
+msteams assignments upcoming        # unsubmitted work due now or later
+msteams assignments overdue         # unsubmitted work past its deadline
+msteams assignments today           # unsubmitted work due later today
+msteams assignments week            # unsubmitted work due within 7 days
+msteams assignments completed       # submitted/completed, paginated
+msteams assignments all             # all statuses, paginated
+msteams assignments --status overdue --json
 ```
-*Output returns all pending homework, modules, quizzes, and due dates across your enrolled classes.*
+Deadline views scan every active assignment page, including empty pages with a continuation, and return all matches sorted by due date. `today` uses the MCP machine's local timezone; `week` covers the next 168 hours. Missing/invalid deadlines are excluded and counted as `withoutDeadline`. `--top` controls the underlying page size for deadline views; do not pass `--nextLink` with a deadline filter. Existing active/completed/all behavior and manual pagination are unchanged. The same filters are available to AI clients via `teams_list_assignments` and its `statusFilter` parameter. Overdue work may still be closed or unavailable for submission.
 
 ### Step 2: Read Detailed Instructions &amp; Download Resources
 ```bash
