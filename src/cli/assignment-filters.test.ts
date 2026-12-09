@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listAssignmentsTool, ListAssignmentsInputSchema } from '../tools/assignment-tools.js';
+import { listAssignmentsTool, ListAssignmentsInputSchema } from '../tools/index.js';
 import { parseToolArgs } from './resolve.js';
 import { renderToolHelp } from './help.js';
 
