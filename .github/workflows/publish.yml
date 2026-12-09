@@ -29,7 +29,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
       - name: Check npm trusted publishing compatibility
@@ -56,5 +55,8 @@ jobs:
       - name: Verify package contents
         run: npm pack --dry-run
 
+      # Public dependencies and OIDC do not require an npm token or a generated auth file.
       - name: Publish to npm using trusted publishing
-        run: npm publish --access public --tag latest
+        run: |
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && test -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" || { echo 'GitHub OIDC credentials are unavailable'; exit 1; }
+          env -u NODE_AUTH_TOKEN -u NPM_TOKEN npm publish --userconfig /dev/null --registry https://registry.npmjs.org/ --access public --tag latest --loglevel verbose
