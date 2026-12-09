@@ -86,7 +86,10 @@ export function renderToolHelp(tools: Tool[], tool: Tool): string {
   const positional = positionalProp(tool);
 
   const usage = [`  msteams ${label}`];
-  if (positional) usage[0] += ` <${positional}>`;
+  if (positional) {
+    const value = props[positional]?.enum?.join('|') ?? positional;
+    usage[0] += required.has(positional) ? ` <${value}>` : ` [${value}]`;
+  }
   if (Object.keys(props).length > (positional ? 1 : 0)) usage[0] += ' [--flag value]';
 
   const lines: string[] = [
