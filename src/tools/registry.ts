@@ -9,11 +9,13 @@ import type { z } from 'zod';
 import type { ToolResult } from './index.js';
 import { ErrorCode, createError } from '../types/errors.js';
 
-/** Type-erased tool entry for the registry — avoids generic variance issues. */
+/** Type-erased tool entry. The handler is callable only after its paired schema validates the input. */
 interface RegistryEntry {
   definition: Tool;
   schema: z.ZodTypeAny;
-  handler: (input: z.output<z.ZodTypeAny>) => Promise<ToolResult>;
+  // Zod 4 erases schema output to unknown, not any. Keep the erased handler
+  // uncallable with arbitrary input; invokeTool owns the validation boundary.
+  handler: (input: never) => Promise<ToolResult>;
 }
 
 import { searchTools } from './search-tools.js';
@@ -99,8 +101,9 @@ export async function invokeTool(name: string, args: unknown): Promise<ToolResul
     };
   }
 
-  // Invoke handler
-  return tool.handler(parseResult.data);
+  // Each entry retains its original schema/handler pair. The successful parse
+  // establishes the concrete handler input type, erased by the registry.
+  return tool.handler(parseResult.data as never);
 }
 
 /**
