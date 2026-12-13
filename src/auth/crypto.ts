@@ -8,33 +8,29 @@
  */
 import * as crypto from 'node:crypto';
 import * as os from 'node:os';
-import * as fs from 'node:fs';
+import { CONFIG_DIR, readPrivateFile, writePrivateFile } from './private-storage.js';
 import * as path from 'node:path';
 
 const ALGORITHM = 'aes-256-gcm';
 const LEGACY_SALT = 'teams-mcp-credential-salt-v1';
-const BASE_DIR = process.platform === 'win32'
-  ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'teams-mcp-server')
-  : path.join(os.homedir(), '.teams-mcp-server');
-const KEY_PATH = path.join(BASE_DIR, 'session.key');
-let cachedKey: Buffer | null = null;
+const KEY_PATH = path.join(CONFIG_DIR, 'session.key');
 
-/** Read the user's random 256-bit key, creating it once on the first encrypt. */
+/** Read the existing key or install a new one atomically. */
 function getKey(create: boolean): Buffer {
-  if (cachedKey && fs.existsSync(KEY_PATH)) return cachedKey;
-  cachedKey = null;
-  if (create) {
-    fs.mkdirSync(BASE_DIR, { recursive: true, mode: 0o700 });
+  let key: Buffer;
+  try {
+    key = readPrivateFile(KEY_PATH);
+  } catch (error) {
+    if (!create || !(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
     try {
-      fs.writeFileSync(KEY_PATH, crypto.randomBytes(32), { flag: 'wx', mode: 0o600 });
-    } catch (e) {
-      if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e;
+      writePrivateFile(KEY_PATH, crypto.randomBytes(32), true);
+    } catch (writeError) {
+      if (!(writeError instanceof Error) || !('code' in writeError) || writeError.code !== 'EEXIST') throw writeError;
     }
+    key = readPrivateFile(KEY_PATH);
   }
-  const loaded = fs.readFileSync(KEY_PATH);
-  if (loaded.length !== 32) throw new Error('Invalid local session key length');
-  cachedKey = loaded;
-  return loaded;
+  if (key.length !== 32) throw new Error('Invalid local session key length');
+  return key;
 }
 
 function legacyKey(): Buffer {
@@ -65,7 +61,7 @@ export function decrypt(data: EncryptedData): string {
     throw new Error(`Unsupported encryption version: ${data.version}`);
   }
   const key = data.version === 1 ? legacyKey() : getKey(false);
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(data.iv, 'hex'));
+  const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(data.iv, 'hex'), { authTagLength: 16 });
   decipher.setAuthTag(Buffer.from(data.tag, 'hex'));
   return Buffer.concat([
     decipher.update(Buffer.from(data.content, 'hex')),

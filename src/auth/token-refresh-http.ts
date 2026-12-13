@@ -166,29 +166,34 @@ const REFRESH_TIMEOUT_MS = 10000;
  */
 function extractMsalCacheInfo(state: SessionState): { cacheInfo: MsalCacheInfo; refreshTokenEntry: MsalRefreshToken } | { missing: string } {
   const localStorage = getTeamsOrigin(state)?.localStorage ?? [];
-  let refreshToken: MsalRefreshToken | null = null;
-  let refreshTokenKey: string | null = null;
-  let tenantId: string | null = null;
+  const refreshEntries = new Map<string, { token: MsalRefreshToken; key: string }>();
+  const tenants = new Map<string, Set<string>>();
+  const tenantIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
   for (const item of localStorage) {
     try {
-      const entry = JSON.parse(item.value);
-      if (entry.credentialType === 'RefreshToken' && entry.secret && entry.clientId) {
-        refreshToken = entry as MsalRefreshToken;
-        refreshTokenKey = item.name;
+      const entry = JSON.parse(item.value) as MsalAccessToken | MsalRefreshToken;
+      if (!entry.clientId || !entry.homeAccountId || !entry.environment) continue;
+      const account = JSON.stringify([entry.homeAccountId, entry.clientId, entry.environment]);
+      if (entry.credentialType === 'RefreshToken' && typeof entry.secret === 'string' && entry.secret) {
+        refreshEntries.set(account, { token: entry, key: item.name });
       }
-      // Tenant ID comes from any access token's realm field
-      if (entry.credentialType === 'AccessToken' && entry.realm && !tenantId) {
-        tenantId = entry.realm;
+      if (entry.credentialType === 'AccessToken' && tenantIdPattern.test(entry.realm)) {
+        const realms = tenants.get(account) ?? new Set<string>();
+        realms.add(entry.realm.toLowerCase());
+        tenants.set(account, realms);
       }
     } catch {
       continue;
     }
   }
 
-  if (!refreshToken || !refreshTokenKey || !tenantId) {
-    return { missing: `localStorage items: ${localStorage.length}, refreshToken: ${!!refreshToken}, tenantId: ${!!tenantId}` };
-  }
+  const matching = [...refreshEntries].filter(([account]) => tenants.has(account));
+  if (matching.length !== 1) return { missing: 'expected one matching MSAL account and client' };
+  const [account, { token: refreshToken, key: refreshTokenKey }] = matching[0];
+  const realms = tenants.get(account);
+  if (realms?.size !== 1) return { missing: 'expected one tenant for the active MSAL account' };
+  const [tenantId] = realms;
 
   return {
     cacheInfo: {
@@ -241,23 +246,15 @@ async function refreshAccessToken(
       },
       body: body.toString(),
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+      redirect: 'manual',
     });
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      let errorDetail = `HTTP ${response.status}`;
-
-      // Parse Azure AD error response for better diagnostics
-      try {
-        const errorJson = JSON.parse(errorText);
-        if (errorJson.error_description) {
-          errorDetail = errorJson.error_description;
-        } else if (errorJson.error) {
-          errorDetail = `${errorJson.error}: ${errorText}`;
-        }
-      } catch {
-        errorDetail = `HTTP ${response.status}: ${errorText.substring(0, 200)}`;
-      }
+      const description = await response.json().catch(() => null) as { error_description?: unknown } | null;
+      const msalCode = typeof description?.error_description === 'string'
+        ? description.error_description.match(/\bAADSTS\d{4,8}\b/)?.[0]
+        : undefined;
+      const errorDetail = `HTTP ${response.status}${msalCode ? ` (${msalCode})` : ''}`;
 
       // Consent/resource refusals are not an expired Teams login. Do not classify
       // all HTTP 400s this way: invalid_grant may require renewed SSO or MFA.
@@ -299,7 +296,7 @@ async function refreshAccessToken(
 
     return err(createError(
       ErrorCode.NETWORK_ERROR,
-      `Token refresh network error: ${error instanceof Error ? error.message : String(error)}`,
+      'Token refresh network request failed.',
       { retryable: true }
     ));
   }
@@ -327,13 +324,13 @@ async function exchangeSkypeToken(
       },
       body: '{}',
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
+      redirect: 'manual',
     });
 
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
       return err(createError(
         ErrorCode.AUTH_EXPIRED,
-        `Skype token exchange failed: HTTP ${response.status}: ${errorText.substring(0, 200)}`,
+        `Skype token exchange failed: HTTP ${response.status}`,
         { retryable: false }
       ));
     }
@@ -381,12 +378,15 @@ type LocalStorage = Array<{ name: string; value: string }>;
 function findAccessToken(
   localStorage: LocalStorage,
   resource: string,
+  account: MsalCacheInfo,
 ): { key: string; entry: MsalAccessToken } | null {
   const audiences = ON_DEMAND_AUDIENCES[resource];
   for (const item of localStorage) {
     try {
       const entry = JSON.parse(item.value);
-      if (entry.credentialType !== 'AccessToken') continue;
+      if (entry.credentialType !== 'AccessToken' || entry.homeAccountId !== account.homeAccountId ||
+          entry.clientId !== account.clientId || entry.environment !== account.environment ||
+          entry.realm?.toLowerCase() !== account.tenantId) continue;
       if (audiences) {
         if (!audiences.includes(String(decodeJwtPayload(entry.secret)?.aud))) continue;
       } else if (!entry.target?.includes(resource)) continue;
@@ -428,7 +428,7 @@ function updateAccessTokenInCache(
   const target = resource === ASSIGNMENTS_RESOURCE
     ? tokenResponse.scope.split(/\s+/).filter(Boolean).map(scope => scope.includes('/') ? scope : `${ASSIGNMENTS_APP_ID}/${scope}`).join(' ')
     : tokenResponse.scope;
-  const existing = findAccessToken(localStorage, resource);
+  const existing = findAccessToken(localStorage, resource, cacheInfo);
   const now = Math.floor(Date.now() / 1000);
   const entry: MsalAccessToken = {
     ...(existing?.entry ?? {

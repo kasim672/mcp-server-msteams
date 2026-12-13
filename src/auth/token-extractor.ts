@@ -15,7 +15,8 @@ import {
   type SessionState,
 } from './session-store.js';
 import { parseJwtProfile, type UserProfile } from '../utils/parsers.js';
-import { MRI_TYPE_PREFIX, ORGID_PREFIX, MRI_ORGID_PREFIX, ASSIGNMENTS_APP_ID } from '../constants.js';
+import { MRI_TYPE_PREFIX, ORGID_PREFIX, MRI_ORGID_PREFIX, ASSIGNMENTS_APP_ID, TEAMS_HOSTS } from '../constants.js';
+import { getTrustedHttpsUrl, isTeamsCookieDomain } from '../utils/trusted-url.js';
 
 // ============================================================================
 // JWT Utilities
@@ -273,17 +274,14 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
       
       if (!chatServiceUrl) continue;
 
-      // Extract Teams base URL from any of the URLs (chatServiceAfd is reliable)
-      let teamsBaseUrl = 'https://teams.microsoft.com'; // fallback
-      try {
-        const url = new URL(chatServiceUrl);
-        teamsBaseUrl = `${url.protocol}//${url.host}`;
-      } catch {
-        // Use fallback
-      }
+      const chatUrl = getTrustedHttpsUrl(chatServiceUrl, TEAMS_HOSTS);
+      if (!chatUrl) continue;
+      const teamsBaseUrl = chatUrl.origin;
+      const middleTier = middleTierUrl ? getTrustedHttpsUrl(middleTierUrl, TEAMS_HOSTS) : null;
+      const csaService = csaServiceUrl ? getTrustedHttpsUrl(csaServiceUrl, TEAMS_HOSTS) : null;
 
       // Extract region from chatServiceAfd (e.g., /api/chatsvc/amer or /api/chatsvc/uk)
-      const chatMatch = chatServiceUrl.match(/\/api\/chatsvc\/([a-z]+)$/);
+      const chatMatch = chatUrl.pathname.match(/\/api\/chatsvc\/([a-z]+)$/);
       if (!chatMatch) continue;
       const region = chatMatch[1];
 
@@ -293,15 +291,15 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
       let regionPartition: string | undefined;
       let hasPartition = false;
       
-      if (middleTierUrl) {
-        const partitionMatch = middleTierUrl.match(/\/api\/mt\/part\/([a-z]+)-(\d+)$/);
+      if (middleTier) {
+        const partitionMatch = middleTier.pathname.match(/\/api\/mt\/part\/([a-z]+)-(\d+)$/);
         if (partitionMatch) {
           hasPartition = true;
           partition = partitionMatch[2];
           regionPartition = `${partitionMatch[1]}-${partition}`;
         } else {
           // Non-partitioned format: /api/mt/emea
-          const simpleMatch = middleTierUrl.match(/\/api\/mt\/([a-z]+)$/);
+          const simpleMatch = middleTier.pathname.match(/\/api\/mt\/([a-z]+)$/);
           if (simpleMatch) {
             // No partition - calendar API uses non-partitioned URL
             regionPartition = simpleMatch[1];
@@ -314,9 +312,9 @@ export function extractRegionConfig(state?: SessionState): RegionConfig | null {
         partition: partition ?? '',
         regionPartition: regionPartition ?? region,
         hasPartition,
-        middleTierUrl: middleTierUrl ?? '',
-        chatServiceUrl,
-        csaServiceUrl: csaServiceUrl ?? `${teamsBaseUrl}/api/csa/${region}`,
+        middleTierUrl: middleTier?.href ?? '',
+        chatServiceUrl: chatUrl.href,
+        csaServiceUrl: csaService?.href ?? `${teamsBaseUrl}/api/csa/${region}`,
         teamsBaseUrl,
       };
     } catch {
@@ -336,7 +334,7 @@ export function extractMessageAuth(state?: SessionState): MessageAuthInfo | null
   if (!sessionState) return null;
 
   const cookies = sessionState.cookies ?? [];
-  const teamsCookies = cookies.filter(c => c.domain?.includes('teams.microsoft.com'));
+  const teamsCookies = cookies.filter(c => isTeamsCookieDomain(c.domain));
 
   // Extract the two required cookies
   const skypeToken = teamsCookies.find(c => c.name === 'skypetoken_asm')?.value ?? null;
@@ -375,7 +373,7 @@ export function getMessageAuthStatus(): {
 
   const cookies = sessionState.cookies ?? [];
   const skypeToken = cookies.find(
-    c => c.domain?.includes('teams.microsoft.com') && c.name === 'skypetoken_asm'
+    c => isTeamsCookieDomain(c.domain) && c.name === 'skypetoken_asm'
   )?.value;
 
   if (!skypeToken) {
@@ -427,6 +425,7 @@ export function extractCsaToken(state?: SessionState): string | null {
   if (!sessionState) return null;
 
   for (const origin of sessionState.origins ?? []) {
+    if (!getTrustedHttpsUrl(origin.origin, TEAMS_HOSTS)) continue;
     for (const item of origin.localStorage ?? []) {
       // Skip temporary entries, look for chatsvcagg tokens
       if (item.name.startsWith('tmp.')) continue;

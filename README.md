@@ -64,6 +64,12 @@
 
 ## Quick Start
 
+### Security changes in 2.0.1
+
+File uploads and downloads require an absolute `TEAMS_FILE_TRANSFER_DIR` set in the CLI environment or in the MCP client's server configuration. Choose a dedicated directory and put only files you intend to transfer there. Assignment uploads are limited to 49 MiB.
+
+Chromium-based browsers must support sandboxing to launch. On Linux, use a standard desktop account and a browser installation that supports its sandbox. Firefox remains available as an alternative browser.
+
 ### What's new in 2.0.0
 
 - Assignment deadline filters: `upcoming`, `overdue`, `today`, and `week`, available in both the CLI and MCP.
@@ -87,7 +93,7 @@ npm uninstall --global mcp-server-msteams
 
 Source checkouts also provide `scripts/install.ps1`, `scripts/uninstall.ps1`, `scripts/install.cmd`, `scripts/uninstall.cmd`, `scripts/install.sh`, and `scripts/uninstall.sh`. See [Uninstall and erase local sessions](#uninstall-and-erase-local-sessions).
 
-**Release availability:** GitHub source and npm releases are separate. Check `npm view mcp-server-msteams version` before installing. Once 2.0.0 is available on npm, install or upgrade with `npm install -g mcp-server-msteams@2.0.0`, or run `npx -y -p mcp-server-msteams@2.0.0 msteams --version`. Until then, build the GitHub source using the instructions below.
+**Release availability.** Check the latest public version with `npm view mcp-server-msteams version`. To use a specific published version, install it with `npm install -g mcp-server-msteams@<version>`. See the GitHub release for the matching source.
 
 
 ### 1. Configure in AI MCP Clients
@@ -406,6 +412,7 @@ Configure optional overrides in your `~/.bashrc` or `~/.zshrc`:
 | :--- | :--- | :--- |
 | `TEAMS_BROWSER` | Explicitly choose browser engine (`chrome`, `edge`, `brave`, `firefox`, `chromium`). Defaults to auto-detecting system default browser. | `export TEAMS_BROWSER=firefox` |
 | `TEAMS_BROWSER_PATH`| Absolute path to custom browser executable. | `export TEAMS_BROWSER_PATH=/usr/bin/google-chrome` |
+| `TEAMS_FILE_TRANSFER_DIR` | Absolute path to an existing, dedicated directory for assignment uploads and SharePoint downloads. | `export TEAMS_FILE_TRANSFER_DIR="$HOME/TeamsTransfers"` |
 | `LOG_LEVEL` | Logging verbosity (`debug`, `info`, `warn`, `error`). | `export LOG_LEVEL=debug` |
 
 ---
@@ -488,9 +495,9 @@ Windows session directory: `%APPDATA%\\teams-mcp-server`. Unix: `~/.teams-mcp-se
 
 ## Security &amp; Encryption
 
-- **No Third-Party Relays**: Every API request communicates directly from your machine to Microsoft's official cloud endpoints (`*.microsoft.com`, `*.office.com`).
+- **Credential destination checks**. Credentialed API calls validate exact Microsoft HTTPS hosts and reject redirects. The browser uses standard Microsoft sign-in and may visit your organization’s federated identity provider.
 - **Encrypted Local Storage**: Cached session-state files use AES-256-GCM and a random local `session.key`, not a hostname-based key. Both the key and browser profile stay in the user directory; this is not hardware-backed protection. Version-1 encrypted files are still readable for migration.
-- **Owner-Only File Permissions**: On Linux and macOS, the session directory is created with `0o700` (`rwx------`) and files with `0o600` (`rw-------`).
+- **Owner-only file permissions**. Linux and macOS builds enforce private permissions and ownership on application-managed session storage. Windows relies on the user profile’s ACLs. Keep the browser profile and `session.key` out of shared folders and backups that others can read.
 - **No Credential Escalation**: The server operates strictly within the permissions of your logged-in Microsoft Teams account.
 
 ---

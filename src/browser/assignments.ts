@@ -5,8 +5,10 @@
  * existing authenticated Teams browser session profile.
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
+import { TEAMS_HOSTS } from '../constants.js';
+import { DEFAULT_ASSIGNMENTS_BASE_URL } from '../utils/api-config.js';
+import { readApprovedUpload } from '../utils/file-transfer.js';
+import { getTrustedHttpsUrl } from '../utils/trusted-url.js';
 import { createBrowserContext, closeBrowser } from './context.js';
 import { getAssignment } from '../api/assignments-api.js';
 import { actOnSubmission } from '../api/assignments-api.js';
@@ -46,25 +48,19 @@ export interface RemoveAssignmentAttachmentResult {
 }
 
 /** Only navigate trusted Teams/Assignments origins with the persistent signed-in browser. */
-const TRUSTED_ASSIGNMENT_HOSTS = new Set([
-  'teams.microsoft.com',
-  'teams.cloud.microsoft',
-  'teams.chat.microsoft.com',
-  'teams.microsoft.us',
-  'dod.teams.microsoft.us',
-  'assignments.edu.cloud.microsoft',
-]);
+const ASSIGNMENTS_HOSTS = [new URL(DEFAULT_ASSIGNMENTS_BASE_URL).hostname];
+const TRUSTED_ASSIGNMENT_HOSTS = [...TEAMS_HOSTS, ...ASSIGNMENTS_HOSTS];
 
 export function isAllowedAssignmentUrl(candidate: string): boolean {
-  try {
-    const parsed = new URL(candidate);
-    return parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      TRUSTED_ASSIGNMENT_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
+  return getTrustedHttpsUrl(candidate, TRUSTED_ASSIGNMENT_HOSTS) !== null;
+}
+
+function isAssignmentFrame(url: string): boolean {
+  return getTrustedHttpsUrl(url, ASSIGNMENTS_HOSTS) !== null;
+}
+
+function requireTrustedAssignmentPage(url: string): void {
+  if (!isAllowedAssignmentUrl(url)) throw new Error('Assignment navigation left the trusted Microsoft origins.');
 }
 
 /**
@@ -116,12 +112,14 @@ async function resolveAssignmentUrl(
 export async function attachAssignmentFile(
   input: AttachAssignmentFileInput
 ): Promise<Result<AttachAssignmentFileResult, McpError>> {
-  const resolvedPath = path.resolve(input.filePath);
-  if (!fs.existsSync(resolvedPath)) {
-    return err(
-      createError(ErrorCode.NOT_FOUND, `Local file not found: ${input.filePath}`)
-    );
-  }
+  const upload = await readApprovedUpload(input.filePath).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error) {
+      return err(createError(ErrorCode.INVALID_INPUT, 'The approved upload file or transfer directory could not be opened.'));
+    }
+    return err(createError(ErrorCode.INVALID_INPUT, error instanceof Error ? error.message : 'The upload file was rejected.'));
+  });
+  if ('ok' in upload) return upload;
+  const { approvedPath: resolvedPath, payload } = upload;
 
   const urlResult = await resolveAssignmentUrl(
     input.assignmentUrl,
@@ -132,7 +130,7 @@ export async function attachAssignmentFile(
     return urlResult;
   }
   const assignmentUrl = urlResult.value;
-  const fileName = path.basename(resolvedPath);
+  const fileName = payload.name;
 
   // Never perform a destructive turn-in based on an unverified UI button click.
   // Resolve the submission identifier before uploading, so missing metadata
@@ -164,6 +162,7 @@ export async function attachAssignmentFile(
     log.info('assignments-browser', `Navigating to ${assignmentUrl}`);
     await page.goto(assignmentUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForTimeout(3000);
+    requireTrustedAssignmentPage(page.url());
 
     // Bypass 'Use the web app instead' launcher screen if shown
     const useWebBtn = page.locator('button:has-text("Use the web app instead")');
@@ -177,7 +176,7 @@ export async function attachAssignmentFile(
     let frame = null;
     for (let i = 0; i < 35; i++) {
       frame = page.frames().find((f) =>
-        f.url().includes('assignments.edu.cloud.microsoft')
+        isAssignmentFrame(f.url())
       );
       if (frame) break;
       await page.waitForTimeout(1000);
@@ -197,24 +196,28 @@ export async function attachAssignmentFile(
     await attachBtn.waitFor({ state: 'visible', timeout: 35000 });
 
     log.info('assignments-browser', 'Opening Attach menu...');
+    if (!isAssignmentFrame(frame.url())) throw new Error('The assignment frame is no longer trusted.');
     await attachBtn.click();
     await page.waitForTimeout(1500);
 
-    // Locate file input
+    // Pin the actual input element to its current document before passing any bytes.
+    let fileInput;
     const fileInputs = frame.locator('input[type="file"]');
-    const inputCount = await fileInputs.count();
-
-    if (inputCount > 0) {
-      log.info('assignments-browser', 'Setting input files directly on input element...');
-      await fileInputs.first().setInputFiles(resolvedPath);
+    if (await fileInputs.count()) {
+      fileInput = await fileInputs.first().elementHandle();
     } else {
-      log.info('assignments-browser', 'Listening for filechooser event...');
+      if (!isAssignmentFrame(frame.url())) throw new Error('The assignment frame is no longer trusted.');
       const [fileChooser] = await Promise.all([
         page.waitForEvent('filechooser', { timeout: 10000 }),
         frame.locator('text="Upload from this device"').click(),
       ]);
-      await fileChooser.setFiles(resolvedPath);
+      fileInput = fileChooser.element();
     }
+    requireTrustedAssignmentPage(page.url());
+    if (!fileInput || await fileInput.ownerFrame() !== frame || !isAssignmentFrame(frame.url())) {
+      throw new Error('The upload input must belong to the trusted Assignments frame.');
+    }
+    await fileInput.setInputFiles(payload);
 
     // Wait for the actual attachment marker, not a fixed 14-second pause.
     // This returns as soon as Teams renders the file and times out on failure.
@@ -297,6 +300,7 @@ export async function removeAssignmentAttachment(
     log.info('assignments-browser', `Navigating to ${assignmentUrl}`);
     await page.goto(assignmentUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForTimeout(3000);
+    requireTrustedAssignmentPage(page.url());
 
     const useWebBtn = page.locator('button:has-text("Use the web app instead")');
     if (await useWebBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
@@ -306,7 +310,7 @@ export async function removeAssignmentAttachment(
     let frame = null;
     for (let i = 0; i < 35; i++) {
       frame = page.frames().find((f) =>
-        f.url().includes('assignments.edu.cloud.microsoft')
+        isAssignmentFrame(f.url())
       );
       if (frame) break;
       await page.waitForTimeout(1000);
@@ -347,6 +351,7 @@ export async function removeAssignmentAttachment(
     }
 
     log.info('assignments-browser', 'Clicking more options on attachment...');
+    if (!isAssignmentFrame(frame.url())) throw new Error('The assignment frame is no longer trusted.');
     await moreOptionsBtn.click();
     await page.waitForTimeout(1500);
 
@@ -365,6 +370,7 @@ export async function removeAssignmentAttachment(
     }
 
     log.info('assignments-browser', 'Clicking Remove...');
+    if (!isAssignmentFrame(frame.url())) throw new Error('The assignment frame is no longer trusted.');
     await removeBtn.click();
     await page.waitForTimeout(4000);
 

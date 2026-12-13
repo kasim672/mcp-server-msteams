@@ -3,7 +3,7 @@
  * All Playwright interaction is mocked; these tests never authenticate to Teams.
  */
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -28,19 +28,21 @@ fs.writeFileSync(filePath, 'test fixture');
 
 afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-function mockBrowser(visibleText: string) {
-  const fileInput = { setInputFiles: vi.fn(async () => undefined) };
+afterEach(() => vi.unstubAllEnvs());
+
+function mockBrowser(visibleText: string, frameUrl = 'https://assignments.edu.cloud.microsoft/viewer') {
+  const fileInput = { setInputFiles: vi.fn(async () => undefined), ownerFrame: async () => frame };
   const attachButton = {
     waitFor: vi.fn(async () => undefined),
     click: vi.fn(async () => undefined),
   };
   const frame = {
-    url: () => 'https://assignments.edu.cloud.microsoft/viewer',
+    url: () => frameUrl,
     locator: vi.fn((selector: string) => {
       if (selector === '#studentAddResourcesButton') return attachButton;
       if (selector === 'input[type="file"]') return {
         count: async () => 1,
-        first: () => fileInput,
+        first: () => ({ elementHandle: async () => fileInput }),
       };
       throw new Error(`Unexpected selector: ${selector}`);
     }),
@@ -51,6 +53,7 @@ function mockBrowser(visibleText: string) {
     }),
   };
   const page = {
+    url: () => 'https://teams.microsoft.com/l/assignment/test',
     goto: vi.fn(async () => undefined),
     waitForTimeout: vi.fn(async () => undefined),
     frames: () => [frame],
@@ -76,6 +79,7 @@ const assignment = {
 };
 
 beforeEach(() => {
+  vi.stubEnv('TEAMS_FILE_TRANSFER_DIR', tempDir);
   vi.clearAllMocks();
 });
 
@@ -100,6 +104,33 @@ describe('attachAssignmentFile', () => {
     expect(createBrowserContext).not.toHaveBeenCalled();
   });
 
+  it('requires explicitly configured file access before opening the browser', async () => {
+    vi.stubEnv('TEAMS_FILE_TRANSFER_DIR', undefined);
+    const result = await attachAssignmentFile(assignment);
+    expect(result).toMatchObject({ ok: false, error: { code: ErrorCode.INVALID_INPUT } });
+    expect(createBrowserContext).not.toHaveBeenCalled();
+  });
+
+  it('refuses files outside the approved transfer directory', async () => {
+    const otherDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'teams-transfer-other-'));
+    try {
+      vi.stubEnv('TEAMS_FILE_TRANSFER_DIR', otherDirectory);
+      const result = await attachAssignmentFile(assignment);
+      expect(result).toMatchObject({ ok: false, error: { code: ErrorCode.INVALID_INPUT } });
+      expect(createBrowserContext).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(otherDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not deliver file bytes when the assignment frame uses an unrelated origin', async () => {
+    const browser = mockBrowser('Uploaded: report.pdf', 'https://unrelated.example/');
+    const result = await attachAssignmentFile(assignment);
+    expect(result.ok).toBe(false);
+    expect(browser.fileInput.setInputFiles).not.toHaveBeenCalled();
+    expect(actOnSubmission).not.toHaveBeenCalled();
+  });
+
   it('never turns in work when upload confirmation is absent', async () => {
     mockBrowser('No attachments visible');
     const result = await attachAssignmentFile(assignment);
@@ -119,7 +150,11 @@ describe('attachAssignmentFile', () => {
     expect(result).toMatchObject({ ok: true, value: {
       success: true, uploadConfirmed: true, turnedIn: true,
     } });
-    expect(browser.fileInput.setInputFiles).toHaveBeenCalledWith(filePath);
+    expect(browser.fileInput.setInputFiles).toHaveBeenCalledWith({
+      name: 'report.pdf',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('test fixture'),
+    });
     expect(actOnSubmission).toHaveBeenCalledWith('submit', 'class1', 'assignment1', 'submission1');
   });
 

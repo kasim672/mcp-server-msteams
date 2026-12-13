@@ -4,16 +4,18 @@
  * Handles reading and writing session state with:
  * - Encryption at rest
  * - Restricted file permissions
- * - Automatic migration from plaintext
+ * - Automatic migration from version-1 encryption
  * 
  * Session files are stored in a user-specific config directory (~/.teams-mcp-server/)
  * to ensure consistency regardless of how the server is invoked (npx, global install, etc.).
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
-import { encrypt, decrypt } from './crypto.js';
+import { encrypt, decrypt, type EncryptedData } from './crypto.js';
+import { CONFIG_DIR, ensurePrivateDirectory, readPrivateFile, writePrivateFile } from './private-storage.js';
+import { isTeamsCookieDomain } from '../utils/trusted-url.js';
+export { CONFIG_DIR } from './private-storage.js';
 import { SESSION_EXPIRY_HOURS, TEAMS_HOSTS } from '../constants.js';
 import * as log from '../utils/logger.js';
 
@@ -22,20 +24,11 @@ import * as log from '../utils/logger.js';
  * - Windows: %APPDATA%\teams-mcp-server\
  * - macOS/Linux: ~/.teams-mcp-server/
  */
-export const CONFIG_DIR = process.platform === 'win32'
-  ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'teams-mcp-server')
-  : path.join(os.homedir(), '.teams-mcp-server');
 export const SESSION_STATE_PATH = path.join(CONFIG_DIR, 'session-state.json');
 export const TOKEN_CACHE_PATH = path.join(CONFIG_DIR, 'token-cache.json');
 
-/** File permission mode: owner read/write only. */
-const SECURE_FILE_MODE = 0o600;
-
-/**
- * Ensures the config directory exists with secure permissions.
- */
 export function ensureConfigDir(): void {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  ensurePrivateDirectory(CONFIG_DIR);
 }
 
 /** Session state as stored by Playwright. */
@@ -67,13 +60,7 @@ export interface TokenCache {
  * Writes data securely with encryption and file permissions.
  */
 function writeSecure(filePath: string, data: unknown): void {
-  const json = JSON.stringify(data, null, 2);
-  const encrypted = encrypt(json);
-  
-  fs.writeFileSync(filePath, JSON.stringify(encrypted, null, 2), { 
-    mode: SECURE_FILE_MODE,
-    encoding: 'utf8',
-  });
+  writePrivateFile(filePath, JSON.stringify(encrypt(JSON.stringify(data, null, 2)), null, 2));
 }
 
 /**
@@ -83,7 +70,10 @@ function writeSecure(filePath: string, data: unknown): void {
 function readSecure<T>(filePath: string): T | null {
   if (!fs.existsSync(filePath)) return null;
   try {
-    return JSON.parse(decrypt(JSON.parse(fs.readFileSync(filePath, 'utf8')))) as T;
+    const encrypted = JSON.parse(readPrivateFile(filePath).toString('utf8')) as EncryptedData;
+    const data = JSON.parse(decrypt(encrypted)) as T;
+    if (encrypted.version === 1) writeSecure(filePath, data);
+    return data;
   } catch (error) {
     log.error('session-store', `Failed to read ${filePath}: ${error instanceof Error ? error.message : error}`);
     return null;
@@ -109,7 +99,11 @@ export function readSessionState(): SessionState | null {
  */
 export function writeSessionState(state: SessionState): void {
   ensureConfigDir();
-  writeSecure(SESSION_STATE_PATH, state);
+  writeSecure(SESSION_STATE_PATH, {
+    cookies: state.cookies.filter(cookie =>
+      isTeamsCookieDomain(cookie.domain) && (cookie.name === 'skypetoken_asm' || cookie.name === 'authtoken')),
+    origins: state.origins.filter(origin => TEAMS_ORIGINS.includes(origin.origin)),
+  } satisfies SessionState);
 }
 
 /**
@@ -216,15 +210,6 @@ function hasSubstrateSearchToken(
 export function getTeamsOrigin(state: SessionState): SessionState['origins'][number] | null {
   if (!state.origins) return null;
 
-  const withSubstrate = state.origins.find(o => hasSubstrateSearchToken(o.localStorage));
-  if (withSubstrate) return withSubstrate;
-
-  // Try known Teams origins in priority order
-  for (const knownOrigin of TEAMS_ORIGINS) {
-    const origin = state.origins.find(o => o.origin === knownOrigin);
-    if (origin) return origin;
-  }
-
-  // Fallback: any origin on a known Teams host
-  return state.origins.find(o => TEAMS_HOSTS.some(host => o.origin.includes(host))) ?? null;
+  const teamsOrigins = TEAMS_ORIGINS.flatMap(origin => state.origins.filter(item => item.origin === origin));
+  return teamsOrigins.find(item => hasSubstrateSearchToken(item.localStorage)) ?? teamsOrigins[0] ?? null;
 }

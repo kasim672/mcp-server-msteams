@@ -94,7 +94,7 @@ const downloadFileToolDefinition: Tool = {
     type: 'object',
     properties: {
       url: { type: 'string', description: "An HTTPS SharePoint webUrl from teams_get_shared_files (not a Graph API URL)." },
-      outputPath: { type: 'string', description: 'Absolute destination file path on the MCP server machine. Must not already exist; the parent directory must exist.' },
+      outputPath: { type: 'string', description: 'Absolute destination inside the configured TEAMS_FILE_TRANSFER_DIR. It must be a new file with an existing parent directory.' },
     },
     required: ['url', 'outputPath'],
   },
