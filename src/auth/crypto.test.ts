@@ -2,7 +2,19 @@
  * Unit tests for encryption utilities.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect, vi } from 'vitest';
+import * as fs from 'node:fs';
+import { CONFIG_DIR } from './private-storage.js';
+
+vi.mock('./private-storage.js', async importOriginal => {
+  const original = await importOriginal<typeof import('./private-storage.js')>();
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  return { ...original, CONFIG_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'teams-mcp-crypto-test-')) };
+});
+
+afterAll(() => fs.rmSync(CONFIG_DIR, { recursive: true, force: true }));
 import { encrypt, decrypt, type EncryptedData } from './crypto.js';
 
 describe('encrypt/decrypt round-trip', () => {

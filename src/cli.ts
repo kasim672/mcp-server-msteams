@@ -22,6 +22,7 @@ import { createRequire } from 'module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { redactLogMessage } from './utils/logger.js';
 import { createServer } from './server.js';
 import { getToolDefinitions, toolCategories } from './tools/registry.js';
 import { UsageError, parseToolArgs, resolveToolName, shortName } from './cli/resolve.js';
@@ -124,9 +125,9 @@ run(process.argv.slice(2))
   .then(code => process.exit(code))
   .catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(message);
+    console.error(redactLogMessage(message));
     if (!(error instanceof UsageError) && error instanceof Error && process.env.LOG_LEVEL === 'debug') {
-      console.error(error.stack);
+      if (error.stack) console.error(redactLogMessage(error.stack));
     }
     process.exit(error instanceof UsageError ? 2 : 1);
   });

@@ -69,6 +69,7 @@ export async function resolveProfiles(
     url,
     {
       method: 'POST',
+      maxRetries: 3, // This endpoint only reads data.
       headers: getSkypeAuthHeaders(skypeToken, spacesToken, baseUrl),
       body: JSON.stringify(mris),
     }

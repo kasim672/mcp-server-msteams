@@ -51,7 +51,7 @@ export const SubmissionActionInputSchema = z.object({
 });
 
 export const AttachAssignmentFileInputSchema = z.object({
-  filePath: z.string().describe('Absolute local file path on this machine to upload and attach.'),
+  filePath: z.string().describe('Absolute file path inside the configured TEAMS_FILE_TRANSFER_DIR.'),
   assignmentUrl: z.string().url().refine(isAllowedAssignmentUrl, 'Must be a trusted HTTPS Teams assignment link').optional().describe('Direct Teams assignment deep link (webUrl). If omitted, classId and assignmentId must be provided.'),
   classId: z.string().regex(ASSIGNMENT_ID_PATTERN).optional().describe('Class ID (required if assignmentUrl is not provided).'),
   assignmentId: z.string().regex(ASSIGNMENT_ID_PATTERN).optional().describe('Assignment ID (required if assignmentUrl is not provided).'),
@@ -150,7 +150,7 @@ const attachAssignmentFileToolDefinition: Tool = {
     properties: {
       filePath: {
         type: 'string',
-        description: 'Absolute local file path on the machine to attach.',
+        description: 'Absolute file path inside the configured TEAMS_FILE_TRANSFER_DIR.',
       },
       assignmentUrl: {
         type: 'string',

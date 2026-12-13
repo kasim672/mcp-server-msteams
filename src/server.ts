@@ -61,11 +61,11 @@ export class TeamsServer {
           type: 'text' as const,
           text: JSON.stringify({
             success: false,
-            error: error.message,
+            error: log.redactLogMessage(error.message),
             errorCode: error.code,
             retryable: error.retryable,
             retryAfterMs: error.retryAfterMs,
-            suggestions: error.suggestions,
+            suggestions: error.suggestions?.map(log.redactLogMessage),
           }, null, 2),
         },
       ],
@@ -93,6 +93,14 @@ export class TeamsServer {
 
   /** Auth tool names that should not trigger auto-login retry. */
   private static readonly AUTH_TOOL_NAMES = new Set(['teams_login', 'teams_status']);
+  private static readonly REPLAYABLE_TOOLS = new Set([
+    'teams_search', 'teams_find_channel', 'teams_search_email', 'teams_get_tags',
+    'teams_list_assignments', 'teams_get_assignment', 'teams_get_meetings',
+    'teams_get_transcript', 'teams_get_shared_files', 'teams_get_me', 'teams_search_people',
+    'teams_get_frequent_contacts', 'teams_get_person', 'teams_get_favorites', 'teams_get_unread',
+    'teams_get_activity', 'teams_search_emoji', 'teams_get_saved_messages',
+    'teams_get_followed_threads', 'teams_get_message', 'teams_list_chats', 'teams_wait_for_reply',
+  ]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Server Creation
@@ -239,6 +247,15 @@ export class TeamsServer {
           const refresh = await refreshTokensViaBrowser();
 
           if (refresh.ok) {
+            const canReplay = TeamsServer.REPLAYABLE_TOOLS.has(name) ||
+              (name === 'teams_get_thread' && args?.markRead !== true);
+            if (!canReplay) {
+              return this.formatError(createError(
+                ErrorCode.AUTH_EXPIRED,
+                'The Teams session was refreshed. Check whether the original action completed before retrying.',
+                { retryable: false },
+              ));
+            }
             log.info('auto-login', 'Re-authentication succeeded, retrying tool...');
             const retryResult = await invokeTool(name, args);
             if (retryResult.success) {
@@ -249,16 +266,11 @@ export class TeamsServer {
             return this.formatError(retryResult.error);
           }
 
-          // Auto-login failed — return a strongly-worded error directing to forceNew
           log.error('auto-login', 'Automatic re-authentication failed.');
           return this.formatError(createError(
             ErrorCode.AUTH_REQUIRED,
-            'ACTION REQUIRED: Teams session has expired and automatic re-authentication failed. You MUST call teams_login with forceNew: true to clear stale state and re-authenticate. Do NOT call teams_login without forceNew — it will return early without fixing the problem.',
-            { suggestions: [
-              'IMMEDIATELY call teams_login with { "forceNew": true }',
-              'After login succeeds, retry the original request',
-              'Do NOT skip this step or tell the user Teams is unavailable — authentication just needs refreshing',
-            ] }
+            'Teams sign-in is required. Use teams_login and let the user complete the browser sign-in.',
+            { suggestions: ['Ask before resetting saved Teams accounts or retrying a write.'] },
           ));
         }
 

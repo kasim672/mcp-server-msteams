@@ -7,7 +7,8 @@
  */
 import { createReadStream, constants as fsConstants } from 'node:fs';
 import { copyFile, stat } from 'node:fs/promises';
-import { isAbsolute, basename } from 'node:path';
+import { basename } from 'node:path';
+import { resolveApprovedDownload } from '../utils/file-transfer.js';
 import { createHash } from 'node:crypto';
 import { createBrowserContext, closeBrowser } from '../browser/context.js';
 import { type Result, ok, err } from '../types/result.js';
@@ -44,12 +45,13 @@ export async function downloadFile(url: string, outputPath: string): Promise<Res
     return err(createError(ErrorCode.INVALID_INPUT,
       'Only an HTTPS SharePoint file URL is supported for browser download (no Graph drive-item URLs).'));
   }
-  if (!isAbsolute(outputPath)) {
-    return err(createError(ErrorCode.INVALID_INPUT, 'outputPath must be an absolute local path'));
+  const approvedPath = await resolveApprovedDownload(outputPath).catch(() => null);
+  if (!approvedPath) {
+    return err(createError(ErrorCode.INVALID_INPUT, 'Choose an absolute destination with an existing parent inside TEAMS_FILE_TRANSFER_DIR.'));
   }
   let manager: Awaited<ReturnType<typeof createBrowserContext>> | undefined;
   try {
-    manager = await createBrowserContext({ headless: true });
+    manager = await createBrowserContext({ headless: true, acceptDownloads: true });
     const page = manager.page;
     const incoming = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
 
@@ -62,7 +64,8 @@ export async function downloadFile(url: string, outputPath: string): Promise<Res
     }
 
     const button = page.getByRole('button', { name: /^download(?: file)?$/i }).first();
-    if (await button.isVisible({ timeout: 1200 }).catch(() => false)) {
+    if (isAllowedSharePointFileUrl(page.url()) && await button.isVisible({ timeout: 1200 }).catch(() => false) &&
+        isAllowedSharePointFileUrl(page.url())) {
       await button.click();
     }
     const download = await incoming;
@@ -70,6 +73,10 @@ export async function downloadFile(url: string, outputPath: string): Promise<Res
       return err(createError(ErrorCode.API_ERROR,
         'No file download started. This SharePoint viewer may require a manual download in your browser.',
         { retryable: false }));
+    }
+    if (!isAllowedSharePointFileUrl(download.url())) {
+      await download.cancel().catch(() => undefined);
+      return err(createError(ErrorCode.INVALID_INPUT, 'The download left the approved SharePoint hosts.'));
     }
     const failure = await download.failure();
     if (failure) {
@@ -82,7 +89,11 @@ export async function downloadFile(url: string, outputPath: string): Promise<Res
       hash.update(chunk);
     }
     // COPYFILE_EXCL is atomic with respect to existing destination files.
-    await copyFile(localTemp, outputPath, fsConstants.COPYFILE_EXCL);
+    const destination = await resolveApprovedDownload(outputPath);
+    if (destination !== approvedPath) {
+      return err(createError(ErrorCode.INVALID_INPUT, 'The approved download destination changed.'));
+    }
+    await copyFile(localTemp, destination, fsConstants.COPYFILE_EXCL);
     return ok({
       name: basename(download.suggestedFilename()),
       outputPath,

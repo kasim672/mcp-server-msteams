@@ -46,6 +46,9 @@ export function redactLogMessage(message: string): string {
   return message
     .replace(/(Bearer\s+)[^\s,;]+/gi, '$1[redacted]')
     .replace(/((?:refresh_token|access_token|id_token|skypetoken(?:_asm)?|authorization)=)[^\s;&]+/gi, '$1[redacted]')
+    .replace(/((?:"|')?(?:refresh_token|access_token|id_token|skypetoken(?:_asm)?|authtoken|authorization|secret|cookie|set-cookie)(?:"|')?\s*:\s*)(?:"[^"]*"|'[^']*'|[^\r\n]+)/gi, '$1[redacted]')
+    .replace(/((?:authtoken|code|client_secret)=)[^\s;&]+/gi, '$1[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
     .replace(/(https?:\/\/[^\s?#]+)\?[^\s]+/gi, '$1?[redacted]');
 }
 

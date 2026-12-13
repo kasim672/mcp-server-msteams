@@ -73,6 +73,17 @@ describe('getTeamsOrigin', () => {
     expect(chosen?.origin).toBe('https://teams.microsoft.com');
   });
 
+  it('ignores token-shaped data from an unrelated origin', () => {
+    const state: SessionState = {
+      cookies: [],
+      origins: [
+        makeOrigin('https://unrelated.example', [makeSubstrateEntry()]),
+        makeOrigin('https://teams.microsoft.com'),
+      ],
+    };
+    expect(getTeamsOrigin(state)?.origin).toBe('https://teams.microsoft.com');
+  });
+
   it('returns null when no Teams origins are present', () => {
     const state: SessionState = {
       cookies: [],

@@ -23,6 +23,7 @@ import {
   CONFIG_DIR,
   writeSessionState,
 } from '../auth/session-store.js';
+import { ensurePrivateDirectory } from '../auth/private-storage.js';
 import { clearRegionCache } from '../utils/auth-guards.js';
 import * as log from '../utils/logger.js';
 
@@ -71,40 +72,19 @@ function isProcessRunning(pid: number): boolean {
  * Cleans up stale SingletonLock files left by crashed browser sessions.
  */
 function cleanupStaleSingletonLock(): boolean {
-  if (!fs.existsSync(SINGLETON_LOCK_PATH)) {
+  try {
+    const lockTarget = fs.readlinkSync(SINGLETON_LOCK_PATH);
+    const match = lockTarget.match(/^(.+)-(\d+)$/);
+    if (!match || match[1] !== os.hostname()) return false;
+    const pid = Number(match[2]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || isProcessRunning(pid)) return false;
+    if (fs.readlinkSync(SINGLETON_LOCK_PATH) !== lockTarget) return false;
+    fs.unlinkSync(SINGLETON_LOCK_PATH);
+    log.info('browser', `Removed stale SingletonLock (PID ${pid} not running)`);
+    return true;
+  } catch {
     return false;
   }
-
-  try {
-    const linkTarget = fs.readlinkSync(SINGLETON_LOCK_PATH);
-    const pidMatch = linkTarget.match(/-(\d+)$/);
-
-    if (pidMatch) {
-      const pid = parseInt(pidMatch[1], 10);
-      if (isProcessRunning(pid)) {
-        return false;
-      }
-      log.info('browser', `Removing stale SingletonLock (PID ${pid} not running)`);
-      fs.unlinkSync(SINGLETON_LOCK_PATH);
-      return true;
-    }
-  } catch {
-    try {
-      const stats = fs.lstatSync(SINGLETON_LOCK_PATH);
-      const ageMs = Date.now() - stats.mtimeMs;
-      const oneHourMs = 60 * 60 * 1000;
-
-      if (ageMs > oneHourMs) {
-        log.info('browser', `Removing old SingletonLock (${Math.round(ageMs / 60000)} minutes old)`);
-        fs.unlinkSync(SINGLETON_LOCK_PATH);
-        return true;
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  return false;
 }
 
 /**
@@ -629,7 +609,7 @@ export function getBrowserLaunchConfig(): ResolvedBrowserConfig {
  * @returns Browser manager with context and page
  */
 export async function createBrowserContext(
-  { headless = true }: { headless?: boolean } = {}
+  { headless = true, acceptDownloads = false }: { headless?: boolean; acceptDownloads?: boolean } = {}
 ): Promise<BrowserManager> {
   ensureConfigDir();
 
@@ -656,10 +636,9 @@ export async function createBrowserContext(
       } = {
         headless: effectiveHeadless,
         viewport: { width: 1280, height: 800 },
-        acceptDownloads: false,
+        acceptDownloads,
         firefoxUserPrefs: {
           'dom.events.asyncClipboard.readText': true,
-          'dom.events.testing.asyncClipboard': true,
         },
       };
 
@@ -667,6 +646,7 @@ export async function createBrowserContext(
         firefoxOptions.executablePath = config.executablePath;
       }
 
+      ensurePrivateDirectory(FIREFOX_PROFILE_DIR);
       const context = await firefox.launchPersistentContext(FIREFOX_PROFILE_DIR, firefoxOptions);
       const page = context.pages()[0] ?? (await context.newPage());
       return { context, page };
@@ -677,21 +657,19 @@ export async function createBrowserContext(
       '--no-first-run',
       '--no-default-browser-check',
     ];
-    if (process.platform === 'linux' && (process.getuid?.() === 0 || process.env.CONTAINER || process.env.DOCKER)) {
-      args.push('--no-sandbox', '--disable-setuid-sandbox');
-    }
-
     const launchOptions: {
       headless: boolean;
       viewport: { width: number; height: number };
       acceptDownloads: boolean;
+      chromiumSandbox: boolean;
       channel?: 'msedge' | 'chrome' | 'chromium';
       executablePath?: string;
       args: string[];
     } = {
       headless: effectiveHeadless,
       viewport: { width: 1280, height: 800 },
-      acceptDownloads: false,
+      acceptDownloads,
+      chromiumSandbox: true,
       args,
     };
 
@@ -701,6 +679,7 @@ export async function createBrowserContext(
       launchOptions.channel = config.channel;
     }
 
+    ensurePrivateDirectory(BROWSER_PROFILE_DIR);
     const context = await chromium.launchPersistentContext(BROWSER_PROFILE_DIR, launchOptions);
     const page = context.pages()[0] ?? (await context.newPage());
 
@@ -716,8 +695,7 @@ export async function createBrowserContext(
     if (errorMessage.includes('ProcessSingleton') || errorMessage.includes('SingletonLock')) {
       log.warn('browser', 'Profile lock detected, attempting to clean up and retry...');
       try {
-        if (fs.existsSync(SINGLETON_LOCK_PATH)) {
-          fs.unlinkSync(SINGLETON_LOCK_PATH);
+        if (cleanupStaleSingletonLock()) {
           log.info('browser', 'Removed SingletonLock file, retrying browser launch...');
           return await launchBrowser(browserConfig);
         }

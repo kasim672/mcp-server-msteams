@@ -1,3 +1,4 @@
+import { getTrustedHttpsUrl } from '../utils/trusted-url.js';
 /**
  * Authentication handling for Microsoft Teams.
  * Manages login detection and manual authentication flows.
@@ -166,7 +167,7 @@ async function showLoginProgress(
 // ─────────────────────────────────────────────────────────────────────────────
 
 // URLs that indicate we're in a login flow
-const LOGIN_URL_PATTERNS = [
+const LOGIN_HOSTS = [
   'login.microsoftonline.com',
   'login.live.com',
   'login.microsoft.com',
@@ -182,7 +183,7 @@ interface AuthStatus {
  * Checks if the current page URL indicates a login flow.
  */
 function isLoginUrl(url: string): boolean {
-  return LOGIN_URL_PATTERNS.some(pattern => url.includes(pattern));
+  return getTrustedHttpsUrl(url, LOGIN_HOSTS) !== null;
 }
 
 /**
@@ -230,7 +231,7 @@ const LOGIN_REDIRECT_TIMEOUT_MS = 5000;
  * Checks if a URL is a Teams domain.
  */
 export function isTeamsUrl(url: string): boolean {
-  return TEAMS_HOSTS.some(host => url.includes(host));
+  return getTrustedHttpsUrl(url, TEAMS_HOSTS) !== null;
 }
 
 /**

@@ -170,40 +170,38 @@ describe('httpRequest', () => {
     }
   });
 
-  it('times out if an error response body stalls while reading', async () => {
-    vi.mocked(fetch).mockImplementation((_url, init) => {
-      const signal = init?.signal as AbortSignal;
-      return Promise.resolve({
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        headers: new Headers(),
-        text: () => new Promise<string>((_, reject) => {
-          if (signal?.aborted) {
-            const err = new Error('The operation was aborted');
-            err.name = 'AbortError';
-            reject(err);
-            return;
-          }
-          signal?.addEventListener('abort', () => {
-            const err = new Error('The operation was aborted');
-            err.name = 'AbortError';
-            reject(err);
-          });
-        }),
-      } as unknown as Response);
-    });
+  it('returns a status-only error without reading the error response body', async () => {
+    const response = new Response('private upstream details', { status: 500 });
+    const readBody = vi.spyOn(response, 'text');
+    vi.mocked(fetch).mockResolvedValue(response);
+    const result = await httpRequest('https://api.example.com/error', { maxRetries: 1 });
+    expect(result).toMatchObject({ ok: false, error: { code: 'API_ERROR', message: 'Microsoft API returned HTTP 500.' } });
+    expect(readBody).not.toHaveBeenCalled();
+  });
 
-    const result = await httpRequest('https://api.example.com/stalled-error-body', {
-      timeoutMs: 50,
-      maxRetries: 1,
+  it('blocks requests with credentials before contacting unapproved hosts', async () => {
+    const result = await httpRequest('https://unrelated.example/', {
+      headers: { Authentication: 'mock credential' },
     });
+    expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
+  it('disables automatic redirects for credentialed requests', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 302 }));
+    const result = await httpRequest('https://teams.microsoft.us/api/chatsvc/amer', {
+      headers: { Authorization: 'Bearer fixture' },
+    });
     expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.code).toBe('TIMEOUT');
-      expect(result.error.message).toContain('timed out after 50ms');
-    }
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'https://teams.microsoft.us/api/chatsvc/amer', expect.objectContaining({ redirect: 'manual' }),
+    );
+  });
+
+  it('does not retry an ambiguous write by default', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 503 }));
+    await httpRequest('https://teams.microsoft.com/api/chatsvc/amer', { method: 'POST' });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('cleans up timeout timer on successful completion', async () => {

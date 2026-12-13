@@ -9,6 +9,9 @@ import {
   extractRetryAfter,
   type McpError,
 } from '../types/errors.js';
+import { TEAMS_HOSTS } from '../constants.js';
+import { DEFAULT_SUBSTRATE_BASE_URL, DEFAULT_ASSIGNMENTS_BASE_URL } from './api-config.js';
+import { getTrustedHttpsUrl } from './trusted-url.js';
 import { type Result, ok, err } from '../types/result.js';
 
 /** Options for HTTP requests. */
@@ -32,6 +35,11 @@ export interface HttpResponse<T = unknown> {
 
 /** Rate limit state tracking. */
 let rateLimitedUntil: number | null = null;
+const AUTHENTICATED_API_HOSTS = [
+  ...TEAMS_HOSTS,
+  new URL(DEFAULT_SUBSTRATE_BASE_URL).hostname,
+  new URL(DEFAULT_ASSIGNMENTS_BASE_URL).hostname,
+];
 
 /**
  * Makes an HTTP request with timeout, retry, and error handling.
@@ -42,11 +50,24 @@ export async function httpRequest<T = unknown>(
 ): Promise<Result<HttpResponse<T>>> {
   const {
     timeoutMs = 30000,
-    maxRetries = 3,
+    maxRetries = /^(GET|HEAD)$/i.test(options.method ?? 'GET') ? 3 : 1,
     retryBaseDelayMs = 1000,
     retryMaxDelayMs = 10000,
     ...fetchOptions
   } = options;
+
+  const headers = new Headers(fetchOptions.headers);
+  if (['Authorization', 'Authentication', 'Cookie'].some(header => headers.has(header))) {
+    const allowedHosts = headers.has('Authentication') ? TEAMS_HOSTS : AUTHENTICATED_API_HOSTS;
+    const destination = getTrustedHttpsUrl(url, allowedHosts);
+    if (!destination) {
+      return err(createError(ErrorCode.INVALID_INPUT, 'Untrusted destination for a credentialed Microsoft request.'));
+    }
+    // Validate and send the same parsed URL. Never forward authentication on redirects.
+    url = destination.href;
+    fetchOptions.headers = headers;
+    fetchOptions.redirect = 'manual';
+  }
 
   // Check rate limit state
   if (rateLimitedUntil && Date.now() < rateLimitedUntil) {
@@ -131,16 +152,10 @@ async function fetchWithTimeout<T>(
     // Handle error responses
     if (!response.ok) {
       const retryAfterMs = extractRetryAfter(response.headers);
-      const errorText = await response.text().catch((err) => {
-        if (err instanceof Error && err.name === 'AbortError') {
-          throw err;
-        }
-        return '';
-      });
-      
+      void response.body?.cancel().catch(() => undefined);
       return err(createError(
-        classifyHttpError(response.status, errorText),
-        `HTTP ${response.status}: ${errorText || response.statusText}`,
+        classifyHttpError(response.status),
+        `Microsoft API returned HTTP ${response.status}.`,
         { retryAfterMs }
       ));
     }
@@ -156,10 +171,10 @@ async function fetchWithTimeout<T>(
       } else {
         try {
           data = JSON.parse(text) as T;
-        } catch (parseError) {
+        } catch {
           return err(createError(
             ErrorCode.API_ERROR,
-            `Failed to parse JSON response: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
+            'Failed to parse JSON response.',
             { retryable: false }
           ));
         }
